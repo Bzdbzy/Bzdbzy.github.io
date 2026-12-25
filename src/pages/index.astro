@@ -1,7 +1,7 @@
 ---
 import { getCollection } from 'astro:content';
 import BaseLayout from '../layouts/BaseLayout.astro';
-import PulseGlobe from '../components/PulseGlobe.astro';
+import PixelHeart from '../components/PixelHeart.astro';
 import { PROJECTS, SITE } from '../data/site';
 
 const writings = (await getCollection('writings', ({ data }) => !data.draft)).sort(
@@ -21,7 +21,7 @@ function formatShortDate(date: Date): string {
 ---
 
 <BaseLayout canonicalPath="/">
-  <PulseGlobe />
+  <PixelHeart />
 
   <header class="home-header">
     <div class="site-brand">

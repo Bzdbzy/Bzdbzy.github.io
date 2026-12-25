@@ -1,0 +1,418 @@
+---
+---
+
+<div class="heart-wrap">
+  <div
+    class="heart-stage"
+    id="pixel-heart-stage"
+    role="button"
+    tabindex="0"
+    aria-label="纯像素心跳粒子交互，点击或按空格触发心跳"
+  >
+    <canvas id="pixel-heart-canvas" class="heart-canvas" width="72" height="72" aria-hidden="true"></canvas>
+  </div>
+  <p class="heart-meta" id="heart-meta">
+    <span class="heart-bpm" id="heart-bpm">♥ 68 BPM</span>
+    <span class="heart-sep">·</span>
+    <span id="heart-hint">轻点触发一次心跳</span>
+  </p>
+</div>
+
+<script>
+  (() => {
+    const stage = document.getElementById('pixel-heart-stage') as HTMLElement | null;
+    const canvas = document.getElementById('pixel-heart-canvas') as HTMLCanvasElement | null;
+    const bpmEl = document.getElementById('heart-bpm') as HTMLElement | null;
+    const hintEl = document.getElementById('heart-hint') as HTMLElement | null;
+    if (!stage || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // 纯低分辨率逻辑像素网格（72x72），CSS 整数倍放大 + image-rendering: pixelated
+    const GRID = 72;
+    const CX = GRID / 2;
+    const CY = GRID / 2 + 1;
+
+    // 暖陶土珊瑚红（Claude 像素质感）+ Gemini 星芒高光色板
+    const HEART_SHADES = {
+      shadow: '#7c2e24',     // 边缘深红褐阴影
+      deep: '#b44835',       // 暗部赤陶
+      mid: '#d96b4d',        // 主体珊瑚陶红
+      bright: '#ec8d67',     // 受光面暖橘
+      highlight: '#f7c59f',  // 左上高光
+      core: '#fff4e2',       // 心跳瞬间内核亮白
+    };
+
+    const SPARK_COLORS = [
+      '#d96b4d', // 珊瑚红
+      '#f2a679', // 暖杏金
+      '#5b8def', // Gemini 星辰蓝
+      '#8fb4ff', // 淡星蓝
+      '#46b8bc', // 主题青
+      '#fff4e2', // 暖星白
+    ];
+
+    // 预生成基础像素心形体素表（经典隐式心形方程：(x^2 + y^2 - 1)^3 - x^2 y^3 <= 0）
+    interface HeartPixel {
+      ox: number; // 相对中心的偏移（像素格）
+      oy: number;
+      dist: number;
+      shade: keyof typeof HEART_SHADES;
+      edge: boolean;
+      seed: number;
+    }
+
+    const baseHeart: HeartPixel[] = [];
+    const HEART_SCALE = 11.2;
+
+    for (let py = -16; py <= 16; py += 1) {
+      for (let px = -16; px <= 16; px += 1) {
+        const nx = px / HEART_SCALE;
+        const ny = -py / HEART_SCALE + 0.14;
+        const a = nx * nx + ny * ny - 1;
+        const f = a * a * a - nx * nx * ny * ny * ny;
+        if (f <= 0) {
+          // 检测是否贴近外轮廓（用于像素描边/层次阴影）
+          const edge = f > -0.14;
+          const dist = Math.hypot(nx, ny);
+          // 模拟左上光源 + 内部立体像素明暗
+          const light = -nx * 0.65 + ny * 0.72;
+          let shade: keyof typeof HEART_SHADES = 'mid';
+          if (edge && light < -0.15) {
+            shade = 'shadow';
+          } else if (edge) {
+            shade = 'deep';
+          } else if (light > 0.42 && dist < 0.92) {
+            shade = 'highlight';
+          } else if (light > 0.12) {
+            shade = 'bright';
+          } else if (light < -0.35) {
+            shade = 'deep';
+          }
+          baseHeart.push({
+            ox: px,
+            oy: py,
+            dist,
+            shade,
+            edge,
+            seed: Math.abs(Math.sin(px * 12.9898 + py * 78.233) * 43758.5453) % 1,
+          });
+        }
+      }
+    }
+
+    // 漂浮的常驻像素微星（在心形周围缓慢呼吸）
+    interface AmbientPixel {
+      angle: number;
+      radius: number;
+      speed: number;
+      phase: number;
+      color: string;
+      isCross: boolean;
+    }
+
+    const ambientStars: AmbientPixel[] = Array.from({ length: 18 }, (_, idx) => ({
+      angle: (idx / 18) * Math.PI * 2 + Math.random() * 0.4,
+      radius: 17 + Math.random() * 13,
+      speed: (Math.random() > 0.5 ? 1 : -1) * (0.14 + Math.random() * 0.22),
+      phase: Math.random() * Math.PI * 2,
+      color: SPARK_COLORS[idx % SPARK_COLORS.length],
+      isCross: idx % 3 === 0,
+    }));
+
+    // 点击喷发出的纯像素火花 / Gemini 四角星
+    interface PixelSpark {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      age: number;
+      life: number;
+      color: string;
+      kind: 'dot' | 'star' | 'miniHeart';
+    }
+
+    interface PixelRing {
+      age: number;
+      duration: number;
+      maxR: number;
+      color: string;
+      delay: number;
+    }
+
+    const sparks: PixelSpark[] = [];
+    const rings: PixelRing[] = [];
+
+    // 心跳物理状态
+    let bpm = 68;
+    let targetBpm = 68;
+    let beatPhase = 0; // 当前自动心跳周期计时（秒）
+    let manualPulse = 0; // 点击触发的强化脉冲能量 [0, 1]
+    let manualElapsed = 0;
+    let hoverX = 0;
+    let hoverY = 0;
+    let curHoverX = 0;
+    let curHoverY = 0;
+    let clickTimes: number[] = [];
+    let lastTs = 0;
+    let rafId = 0;
+
+    function spawnSparks(count: number, boost: number) {
+      for (let i = 0; i < count; i += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = (10 + Math.random() * 24) * boost;
+        const r = Math.random();
+        sparks.push({
+          x: CX + Math.cos(angle) * (4 + Math.random() * 5),
+          y: CY + Math.sin(angle) * (4 + Math.random() * 5),
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 6 * boost,
+          age: 0,
+          life: 0.75 + Math.random() * 0.85,
+          color: SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)],
+          kind: r < 0.28 ? 'star' : 'dot',
+        });
+      }
+      if (sparks.length > 220) {
+        sparks.splice(0, sparks.length - 220);
+      }
+    }
+
+    function triggerHeartbeat() {
+      const now = performance.now();
+      clickTimes = clickTimes.filter((t) => now - t < 4500);
+      clickTimes.push(now);
+
+      // 根据点击频率动态提升心率，最高 138 BPM，停下来后缓慢回落到 68 BPM
+      targetBpm = Math.min(138, Math.max(84, 68 + clickTimes.length * 14));
+      manualPulse = 1;
+      manualElapsed = 0;
+      beatPhase = 0;
+
+      // 发出两道像素化的心跳扩散波（主搏 + 次搏）
+      rings.push(
+        { age: 0, duration: 0.72, maxR: 29, color: '#d96b4d', delay: 0 },
+        { age: 0, duration: 0.86, maxR: 33, color: '#5b8def', delay: 0.14 },
+      );
+
+      spawnSparks(reducedMotion ? 8 : 30, 1.15);
+
+      if (hintEl) {
+        hintEl.textContent = clickTimes.length >= 4 ? '心跳加速中' : '收到一次脉冲';
+      }
+    }
+
+    function putPixel(x: number, y: number, color: string, alpha = 1) {
+      const ix = Math.round(x);
+      const iy = Math.round(y);
+      if (ix < 0 || ix >= GRID || iy < 0 || iy >= GRID) return;
+      ctx!.globalAlpha = alpha;
+      ctx!.fillStyle = color;
+      ctx!.fillRect(ix, iy, 1, 1);
+    }
+
+    // 绘制纯像素四角星（Gemini 风格像素星芒：1px 核心 + 上下左右像素臂）
+    function drawPixelStar(cx: number, cy: number, armLen: number, color: string, alpha: number) {
+      const ix = Math.round(cx);
+      const iy = Math.round(cy);
+      putPixel(ix, iy, '#fffaf0', alpha);
+      for (let d = 1; d <= armLen; d += 1) {
+        const a = alpha * (1 - d / (armLen + 1.2));
+        putPixel(ix - d, iy, color, a);
+        putPixel(ix + d, iy, color, a);
+        putPixel(ix, iy - d, color, a);
+        putPixel(ix, iy + d, color, a);
+      }
+    }
+
+    // 离散像素圆环（按角度采样再对齐整数像素格 + 棋盘式消散，杜绝平滑模糊圈）
+    function drawPixelRing(radius: number, progress: number, color: string) {
+      if (radius < 4) return;
+      const steps = Math.max(24, Math.round(radius * 5.2));
+      const drawn = new Set<number>();
+      const alpha = (1 - progress) * (1 - progress) * 0.78;
+      if (alpha < 0.04) return;
+      for (let i = 0; i < steps; i += 1) {
+        // 随着扩散用离散抖动让像素环自然散裂
+        if (progress > 0.45 && ((i * 7 + Math.floor(radius)) % 3 === 0)) continue;
+        const a = (i / steps) * Math.PI * 2;
+        const ix = Math.round(CX + Math.cos(a) * radius);
+        const iy = Math.round(CY + Math.sin(a) * radius);
+        const key = iy * GRID + ix;
+        if (drawn.has(key)) continue;
+        drawn.add(key);
+        putPixel(ix, iy, color, alpha);
+      }
+    }
+
+    // 计算真实双峰心跳包络（lub-dub：t≈0.06s 主搏，t≈0.23s 次搏）
+    function lubDubEnvelope(elapsed: number): number {
+      const lub = Math.exp(-Math.pow((elapsed - 0.06) / 0.045, 2));
+      const dub = Math.exp(-Math.pow((elapsed - 0.23) / 0.06, 2)) * 0.65;
+      return Math.min(1, lub + dub);
+    }
+
+    function render(ts: number) {
+      const t = ts * 0.001;
+      const dt = Math.min((ts - lastTs) * 0.001 || 0.016, 0.05);
+      lastTs = ts;
+
+      // 心率自然回落到静息 68 BPM
+      targetBpm += (68 - targetBpm) * dt * 0.42;
+      bpm += (targetBpm - bpm) * dt * 4.2;
+      if (bpmEl) {
+        bpmEl.textContent = `♥ ${Math.round(bpm)} BPM`;
+      }
+
+      // 鼠标微磁吸平滑
+      curHoverX += (hoverX - curHoverX) * 0.1;
+      curHoverY += (hoverY - curHoverY) * 0.1;
+
+      // 自动静息心跳 + 点击手动强脉冲融合
+      const beatInterval = 60 / bpm;
+      beatPhase += dt;
+      if (beatPhase >= beatInterval) {
+        beatPhase -= beatInterval;
+      }
+
+      let autoBeat = reducedMotion ? 0 : lubDubEnvelope(beatPhase) * 0.48;
+      let clickBeat = 0;
+      if (manualPulse > 0.005) {
+        manualElapsed += dt;
+        manualPulse = Math.exp(-manualElapsed * 1.9);
+        clickBeat = lubDubEnvelope(manualElapsed) * 0.95 + manualPulse * 0.18;
+      } else {
+        manualPulse = 0;
+      }
+
+      const beat = Math.min(1.25, Math.max(autoBeat, clickBeat));
+
+      // 清空逻辑画布（透明，直接浮在页面 #f3f1ed 暖纸底上！）
+      ctx!.clearRect(0, 0, GRID, GRID);
+      ctx!.imageSmoothingEnabled = false;
+
+      // 1. 绘制像素扩散脉冲环
+      for (let i = rings.length - 1; i >= 0; i -= 1) {
+        const ring = rings[i];
+        ring.age += dt;
+        const localAge = ring.age - ring.delay;
+        if (localAge < 0) continue;
+        if (localAge >= ring.duration) {
+          rings.splice(i, 1);
+          continue;
+        }
+        const p = localAge / ring.duration;
+        const eased = 1 - Math.pow(1 - p, 2.6);
+        drawPixelRing(11 + (ring.maxR - 11) * eased, p, ring.color);
+      }
+
+      // 2. 绘制外围常驻像素微星（Gemini 像素星光）
+      for (const st of ambientStars) {
+        if (!reducedMotion) {
+          st.angle += st.speed * dt;
+        }
+        const r = st.radius + beat * 2.2;
+        const sx = CX + Math.cos(st.angle) * r + curHoverX * 2.2;
+        const sy = CY + Math.sin(st.angle) * r * 0.92 + curHoverY * 2.2;
+        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 2.6 + st.phase));
+        if (st.isCross && tw > 0.65) {
+          drawPixelStar(sx, sy, beat > 0.5 ? 2 : 1, st.color, tw * 0.92);
+        } else {
+          putPixel(sx, sy, st.color, tw * 0.78);
+        }
+      }
+
+      // 3. 绘制纯像素跳动心脏（按心跳能量做离散像素级膨胀 + 核心点亮）
+      const scale = 1 + beat * 0.16;
+      const offsetX = curHoverX * 1.4;
+      const offsetY = curHoverY * 1.4 - beat * 0.9;
+
+      // 底部极克制的像素影子（锚定在纸面上）
+      const shadowW = Math.round(9 - beat * 2);
+      for (let sx = -shadowW; sx <= shadowW; sx += 1) {
+        const edgeFade = 1 - Math.abs(sx) / (shadowW + 1);
+        putPixel(CX + sx + offsetX * 0.4, CY + 17, '#c5c1bb', edgeFade * 0.55);
+      }
+
+      const drawnHeart = new Set<number>();
+      for (const hp of baseHeart) {
+        const px = Math.round(CX + hp.ox * scale + offsetX);
+        const py = Math.round(CY + hp.oy * scale + offsetY);
+        const key = py * GRID + px;
+        if (drawnHeart.has(key)) continue;
+        drawnHeart.add(key);
+
+        let color = HEART_SHADES[hp.shade];
+        // 心跳高潮时，内核亮起暖白/淡金像素脉冲，模拟“电子生命体”呼吸感
+        if (beat > 0.38 && hp.dist < 0.42 + beat * 0.18) {
+          if (hp.dist < 0.24 && beat > 0.55) {
+            color = HEART_SHADES.core;
+          } else if ((hp.seed + beat) > 0.82) {
+            color = HEART_SHADES.highlight;
+          } else {
+            color = HEART_SHADES.bright;
+          }
+        }
+        putPixel(px, py, color, 1);
+      }
+
+      // 心脏内部点缀一颗极小的 Gemini 像素星核（随心跳闪动）
+      if (beat > 0.28) {
+        drawPixelStar(CX - 3 + offsetX, CY - 3 + offsetY, beat > 0.75 ? 2 : 1, '#8fb4ff', Math.min(1, beat));
+      }
+
+      // 4. 绘制点击喷发出的像素火花与四角星
+      for (let i = sparks.length - 1; i >= 0; i -= 1) {
+        const sp = sparks[i];
+        sp.age += dt;
+        if (sp.age >= sp.life) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        sp.vy += 18 * dt;
+        sp.vx *= Math.pow(0.95, dt * 60);
+        sp.vy *= Math.pow(0.95, dt * 60);
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+
+        const lifeLeft = 1 - sp.age / sp.life;
+        if (sp.kind === 'star' && lifeLeft > 0.35) {
+          drawPixelStar(sp.x, sp.y, lifeLeft > 0.7 ? 2 : 1, sp.color, lifeLeft);
+        } else {
+          putPixel(sp.x, sp.y, sp.color, lifeLeft);
+        }
+      }
+
+      ctx!.globalAlpha = 1;
+      rafId = window.requestAnimationFrame(render);
+    }
+
+    function updateHover(ev: PointerEvent) {
+      const rect = stage!.getBoundingClientRect();
+      hoverX = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      hoverY = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
+    }
+
+    stage.addEventListener('pointermove', updateHover);
+    stage.addEventListener('pointerleave', () => {
+      hoverX = 0;
+      hoverY = 0;
+    });
+    stage.addEventListener('pointerdown', (ev) => {
+      if (typeof ev.button === 'number' && ev.button !== 0) return;
+      updateHover(ev);
+      triggerHeartbeat();
+    });
+    stage.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        triggerHeartbeat();
+      }
+    });
+
+    rafId = window.requestAnimationFrame(render);
+    window.addEventListener('pagehide', () => window.cancelAnimationFrame(rafId));
+  })();
+</script>
