@@ -1,0 +1,71 @@
+---
+import { getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { SITE } from '../../data/site';
+
+export async function getStaticPaths() {
+  const entries = (await getCollection('writings', ({ data }) => !data.draft)).sort(
+    (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
+  );
+  return entries.map((entry, index) => ({
+    params: { slug: entry.id },
+    props: {
+      entry,
+      prev: entries[index + 1] ?? null,
+      next: entries[index - 1] ?? null,
+    },
+  }));
+}
+
+const { entry, prev, next } = Astro.props;
+const { Content } = await render(entry);
+
+function formatFullDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}.${m}.${d}`;
+}
+---
+
+<BaseLayout
+  title={entry.data.title}
+  description={entry.data.description}
+  canonicalPath={`/writings/${entry.id}/`}
+>
+  <nav class="topbar" aria-label="返回导航">
+    <a class="back-link" href="/">← 返回首页</a>
+    <span class="topbar-tag">文章与记录</span>
+  </nav>
+
+  <header class="article-header">
+    <h1 class="article-title">{entry.data.title}</h1>
+    {entry.data.subtitle && <p class="article-subtitle">{entry.data.subtitle}</p>}
+    <div class="article-meta">
+      <span>by {SITE.author}</span>
+      <time datetime={entry.data.date.toISOString().slice(0, 10)}>
+        {formatFullDate(entry.data.date)}
+      </time>
+      {
+        entry.data.tags.length > 0 && (
+          <div class="tag-row">
+            {entry.data.tags.map((tag) => <span class="tag-pill">{tag}</span>)}
+          </div>
+        )
+      }
+    </div>
+  </header>
+
+  <article class="article">
+    <Content />
+  </article>
+
+  <nav class="article-nav" aria-label="相邻文章">
+    <div>
+      {prev && <a href={`/writings/${prev.id}/`}>← {prev.data.title}</a>}
+    </div>
+    <div>
+      {next && <a href={`/writings/${next.id}/`}>{next.data.title} →</a>}
+    </div>
+  </nav>
+</BaseLayout>

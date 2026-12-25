@@ -1,0 +1,135 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PulseGlobe from '../components/PulseGlobe.astro';
+import { PROJECTS, SITE } from '../data/site';
+
+const writings = (await getCollection('writings', ({ data }) => !data.draft)).sort(
+  (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
+);
+
+const prompts = (await getCollection('prompts', ({ data }) => !data.draft)).sort(
+  (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
+);
+
+function formatShortDate(date: Date): string {
+  const y = String(date.getFullYear()).slice(-2);
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}.${m}.${d}`;
+}
+---
+
+<BaseLayout canonicalPath="/">
+  <PulseGlobe />
+
+  <header class="home-header">
+    <div class="site-brand">
+      <h1 class="site-name">{SITE.title}</h1>
+      <span class="live-dot" title="持续记录中" aria-hidden="true"></span>
+    </div>
+    <div class="site-intro">
+      {SITE.intro.map((line) => <p>{line}</p>)}
+    </div>
+  </header>
+
+  <section class="home-section" aria-labelledby="sec-projects">
+    <h2 id="sec-projects" class="section-heading">
+      <span>作品与实践</span>
+      <span class="en">Projects</span>
+    </h2>
+    <ul class="project-list">
+      {
+        PROJECTS.map((project) => (
+          <li class="project-item">
+            <div class="project-top">
+              {project.href ? (
+                <a class="project-name" href={project.href} target="_blank" rel="noopener noreferrer">
+                  {project.name} ↗
+                </a>
+              ) : (
+                <span class="project-name">{project.name}</span>
+              )}
+              {project.status && <span class="badge">{project.status}</span>}
+            </div>
+            <p class="project-tagline">{project.tagline}</p>
+            {project.notes && project.notes.length > 0 && (
+              <ul class="build-notes">
+                {project.notes.map((note) => (
+                  <li>
+                    <a href={note.href}>{note.title}</a>
+                    <span class="entry-date">{note.date}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+
+  <section class="home-section" aria-labelledby="sec-writings">
+    <h2 id="sec-writings" class="section-heading">
+      <span>文章与记录</span>
+      <span class="en">Writings</span>
+    </h2>
+    <ul class="entry-list">
+      {
+        writings.map((entry) => (
+          <li class="entry-item">
+            <div class="entry-row">
+              <a class="entry-link" href={`/writings/${entry.id}/`}>
+                {entry.data.title}
+              </a>
+              <time class="entry-date" datetime={entry.data.date.toISOString().slice(0, 10)}>
+                {formatShortDate(entry.data.date)}
+              </time>
+            </div>
+            <p class="entry-desc">{entry.data.description}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+
+  <section class="home-section" aria-labelledby="sec-prompts">
+    <h2 id="sec-prompts" class="section-heading">
+      <span>提示词与方法</span>
+      <span class="en">Prompts</span>
+    </h2>
+    <ul class="entry-list">
+      {
+        prompts.map((entry) => (
+          <li class="entry-item">
+            <div class="entry-row">
+              <a class="entry-link" href={`/prompts/${entry.id}/`}>
+                {entry.data.title}
+              </a>
+              <time class="entry-date" datetime={entry.data.date.toISOString().slice(0, 10)}>
+                {formatShortDate(entry.data.date)}
+              </time>
+            </div>
+            <p class="entry-desc">{entry.data.description}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+
+  <footer class="site-footer">
+    <span>© {new Date().getFullYear()} {SITE.author}</span>
+    <nav class="footer-links" aria-label="站点链接">
+      {
+        SITE.socials.map((s) => (
+          <a href={s.href} target="_blank" rel="noopener noreferrer">
+            {s.label}
+          </a>
+        ))
+      }
+      <a href="/rss.xml">RSS</a>
+      <a href="/llms.txt">llms.txt</a>
+      <a href="/llms-full.txt">llms-full.txt</a>
+    </nav>
+  </footer>
+</BaseLayout>

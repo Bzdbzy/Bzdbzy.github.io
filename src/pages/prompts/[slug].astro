@@ -1,0 +1,93 @@
+---
+import { getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { SITE } from '../../data/site';
+
+export async function getStaticPaths() {
+  const entries = (await getCollection('prompts', ({ data }) => !data.draft)).sort(
+    (a, b) => b.data.date.valueOf() - a.data.date.valueOf(),
+  );
+  return entries.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+const { entry } = Astro.props;
+const { Content } = await render(entry);
+
+function formatFullDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}.${m}.${d}`;
+}
+---
+
+<BaseLayout
+  title={entry.data.title}
+  description={entry.data.description}
+  canonicalPath={`/prompts/${entry.id}/`}
+>
+  <nav class="topbar" aria-label="返回导航">
+    <a class="back-link" href="/">← 返回首页</a>
+    <span class="topbar-tag">提示词与方法</span>
+  </nav>
+
+  <header class="article-header">
+    <h1 class="article-title">{entry.data.title}</h1>
+    {entry.data.subtitle && <p class="article-subtitle">{entry.data.subtitle}</p>}
+    <div class="article-meta">
+      <span>by {SITE.author}</span>
+      <time datetime={entry.data.date.toISOString().slice(0, 10)}>
+        {formatFullDate(entry.data.date)}
+      </time>
+      {
+        entry.data.tags.length > 0 && (
+          <div class="tag-row">
+            {entry.data.tags.map((tag) => <span class="tag-pill">{tag}</span>)}
+          </div>
+        )
+      }
+    </div>
+  </header>
+
+  {
+    entry.data.promptText && (
+      <section class="prompt-card" aria-label="可复制提示词">
+        <div class="prompt-card-header">
+          <span>PROMPT</span>
+          <button class="copy-btn" type="button" data-copy-prompt>
+            复制提示词
+          </button>
+        </div>
+        <div class="prompt-card-body" id="prompt-source">
+          {entry.data.promptText.trim()}
+        </div>
+      </section>
+    )
+  }
+
+  <article class="article">
+    <Content />
+  </article>
+
+  <script>
+    const btn = document.querySelector('[data-copy-prompt]');
+    const src = document.getElementById('prompt-source');
+    if (btn && src) {
+      btn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(src.textContent || '');
+          const orig = btn.textContent;
+          btn.textContent = '已复制 ✓';
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1600);
+        } catch {
+          btn.textContent = '复制失败';
+        }
+      });
+    }
+  </script>
+</BaseLayout>
